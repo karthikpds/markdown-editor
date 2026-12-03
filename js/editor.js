@@ -23,6 +23,13 @@ export function initEditor(textareaEl, { onChange, onDirtyChange }) {
       clearTimeout(debounceTimer);
       onChange(text);
     },
+    clear() {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+      textareaEl.value = '';
+      originalContent = '';
+      onDirtyChange(false);
+    },
     markSaved() {
       originalContent = textareaEl.value;
       onDirtyChange(false);

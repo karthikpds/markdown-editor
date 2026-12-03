@@ -3,18 +3,19 @@ import {
   queryDirPermission, requestDirPermission, saveFile,
   saveDirectoryHandle, loadDirectoryHandle,
   addRecentFolder, getRecentFolders, removeRecentFolder,
-  fileExistsInDir, createFileInDir,
+  fileExistsInDir, createFileInDir, dirExistsInDir, createDirInDir,
 } from './fileSystem.js';
-import { renderMarkdown, extractHeadings } from './markdown.js';
+import { renderMarkdownWithHeadings, extractHeadings } from './markdown.js';
 import { initEditor } from './editor.js';
 import { buildToolbar } from './toolbar.js';
 import { initSearch } from './search.js';
 import { renderToc, scrollToHeading } from './toc.js';
-import { renderFileTree, clearActiveFile } from './fileTree.js';
+import { renderFileTree, syncActiveFiles } from './fileTree.js';
 import { renderRecentFolders } from './recentFolders.js';
 import { initTheme } from './theme.js';
 import { initSidebar } from './sidebar.js';
 import { renderMermaidDiagrams } from './mermaid.js';
+import { createIcon } from './icons.js';
 import {
   isVirtualHandle, isVirtualFileHandle,
   pickFallbackFile, pickFallbackDirectory, supportsDirectoryInput,
@@ -24,6 +25,8 @@ const unsupportedBanner = document.getElementById('unsupported-banner');
 const btnOpenFile = document.getElementById('btn-open-file');
 const btnOpenFolder = document.getElementById('btn-open-folder');
 const btnReconnect = document.getElementById('btn-reconnect');
+const btnNewFile = document.getElementById('btn-new-file');
+const btnNewFolder = document.getElementById('btn-new-folder');
 const btnRefreshTree = document.getElementById('btn-refresh-tree');
 const btnToggleSplit = document.getElementById('btn-toggle-split');
 const btnToggleTheme = document.getElementById('btn-toggle-theme');
@@ -37,22 +40,49 @@ const sidebarResizerEl = document.getElementById('sidebar-resizer');
 const fileTreeEl = document.getElementById('file-tree');
 const recentFoldersEl = document.getElementById('recent-folders-list');
 const tocContainerEl = document.getElementById('toc-container');
-const contentAreaEl = document.getElementById('content-area');
-const formatToolbarEl = document.getElementById('format-toolbar');
-const editorTextarea = document.getElementById('editor');
-const previewContentEl = document.getElementById('preview-content');
+const splitContainerEl = document.getElementById('doc-split-container');
+const splitResizerEl = document.getElementById('split-resizer');
 const toastContainer = document.getElementById('toast-container');
+
+function createPaneState(id, rootEl) {
+  return {
+    id,
+    rootEl,
+    headerEl: rootEl.querySelector('.pane-header'),
+    titleEl: rootEl.querySelector('.pane-title'),
+    dirtyEl: rootEl.querySelector('.pane-dirty'),
+    modeBadgeEl: rootEl.querySelector('.pane-mode-badge'),
+    toolbarEl: rootEl.querySelector('.format-toolbar'),
+    textareaEl: rootEl.querySelector('.editor-input'),
+    previewPaneEl: rootEl.querySelector('.preview-pane'),
+    previewContentEl: rootEl.querySelector('.preview-content'),
+    openRightBtn: rootEl.querySelector('.pane-open-right-btn'),
+    closeBtn: rootEl.querySelector('.pane-close-btn'),
+    fileHandle: null,
+    fileName: null,
+    filePath: null,
+    isFromTree: false,
+    isDirty: false,
+    mode: 'view', // 'view' | 'edit'
+    previewSplit: false,
+    headings: [],
+    previewStale: false,
+    renderGen: 0,
+    editorApi: null,
+  };
+}
+
+const panes = {
+  left: createPaneState('left', document.getElementById('pane-left')),
+  right: createPaneState('right', document.getElementById('pane-right')),
+};
 
 const state = {
   rootDirHandle: null,
   rootDirName: null,
-  currentFileHandle: null,
-  currentFileName: null,
-  currentFilePath: null,
-  isFromTree: false,
-  isDirty: false,
-  mode: 'view', // 'view' | 'edit'
-  splitEnabled: false,
+  rootConnected: false,
+  activePaneId: 'left',
+  rightOpen: false,
   confirmedOverwriteHandles: new Set(),
   activeRecentFolderId: null,
   // True when the File System Access API is unavailable (Firefox, Safari):
@@ -60,8 +90,12 @@ const state = {
   compatMode: false,
 };
 
-let editorApi = null;
 let searchApi = null;
+let treeApi = null;
+
+function activePane() {
+  return panes[state.activePaneId];
+}
 
 function showToast(message, isError = false) {
   const el = document.createElement('div');
@@ -71,78 +105,300 @@ function showToast(message, isError = false) {
   setTimeout(() => el.remove(), 4000);
 }
 
+function updateFolderActionButtons() {
+  const hideWriteActions = state.compatMode;
+  btnNewFile.classList.toggle('hidden', hideWriteActions);
+  btnNewFolder.classList.toggle('hidden', hideWriteActions);
+  btnRefreshTree.classList.toggle('hidden', hideWriteActions || !state.rootConnected);
+
+  if (hideWriteActions) return;
+
+  const canCreate = state.rootConnected && !!state.rootDirHandle;
+  btnNewFile.disabled = !canCreate;
+  btnNewFolder.disabled = !canCreate;
+  btnNewFile.title = canCreate
+    ? `New file in "${state.rootDirName}"`
+    : 'Open a folder first to create a file';
+  btnNewFolder.title = canCreate
+    ? `New folder in "${state.rootDirName}"`
+    : 'Open a folder first to create a folder';
+}
+
 function updateHeaderButtons() {
-  const hasFile = !!state.currentFileHandle;
+  const pane = activePane();
+  const hasFile = !!pane.fileHandle;
   btnSave.disabled = !hasFile;
+  if (hasFile) {
+    btnSave.title = state.compatMode
+      ? `Download a copy of "${pane.fileName}" (Ctrl/Cmd+S)`
+      : `Save "${pane.fileName}" (Ctrl/Cmd+S)`;
+  } else {
+    btnSave.title = state.compatMode ? 'Download a copy (Ctrl/Cmd+S)' : 'Save (Ctrl/Cmd+S)';
+  }
   btnToggleMode.disabled = !hasFile;
-  btnToggleMode.textContent = state.mode === 'edit' ? 'View' : 'Edit';
-  btnToggleSplit.disabled = !(hasFile && state.mode === 'edit');
-  btnToggleSplit.setAttribute('aria-pressed', String(state.splitEnabled));
-  document.title = hasFile
-    ? `${state.isDirty ? '● ' : ''}${state.currentFileName} — Markdown Editor`
+  btnToggleMode.textContent = pane.mode === 'edit' ? 'View' : 'Edit';
+  btnToggleSplit.disabled = !(hasFile && pane.mode === 'edit');
+  btnToggleSplit.setAttribute('aria-pressed', String(pane.previewSplit));
+
+  const titlePane = hasFile ? pane : (state.rightOpen && panes.right.fileHandle ? panes.right : null);
+  document.title = titlePane
+    ? `${titlePane.isDirty ? '● ' : ''}${titlePane.fileName} — Markdown Editor`
     : 'Markdown Editor';
 }
 
-function updateModeClasses() {
-  contentAreaEl.classList.remove('mode-view', 'mode-edit-solo', 'mode-edit-split');
-  if (state.mode === 'view') {
-    contentAreaEl.classList.add('mode-view');
-    formatToolbarEl.classList.add('hidden');
+function updatePaneUi(pane) {
+  pane.rootEl.classList.remove('mode-view', 'mode-edit-solo', 'mode-edit-split');
+  if (pane.mode === 'view') {
+    pane.rootEl.classList.add('mode-view');
+    pane.toolbarEl.classList.add('hidden');
+    pane.modeBadgeEl.classList.add('hidden');
   } else {
-    contentAreaEl.classList.add(state.splitEnabled ? 'mode-edit-split' : 'mode-edit-solo');
-    formatToolbarEl.classList.remove('hidden');
+    pane.rootEl.classList.add(pane.previewSplit ? 'mode-edit-split' : 'mode-edit-solo');
+    pane.toolbarEl.classList.remove('hidden');
+    pane.modeBadgeEl.classList.remove('hidden');
   }
-  updateHeaderButtons();
-  searchApi?.refresh();
+
+  const showHeader = pane.id === 'right' ? state.rightOpen : (!!pane.fileHandle || state.rightOpen);
+  pane.headerEl.classList.toggle('hidden', !showHeader);
+  pane.titleEl.textContent = pane.fileName || 'No file open';
+  pane.titleEl.title = pane.filePath || pane.fileName || '';
+  pane.dirtyEl.classList.toggle('hidden', !pane.isDirty);
+
+  if (pane.openRightBtn) {
+    pane.openRightBtn.classList.toggle('hidden', state.rightOpen);
+  }
 }
 
-function refreshPreviewAndToc(text) {
-  previewContentEl.innerHTML = renderMarkdown(text);
-  searchApi?.refresh();
-  // Mermaid swaps code blocks for SVGs after the fact, so re-sync once done.
-  renderMermaidDiagrams(previewContentEl).then(() => searchApi?.refresh());
-  const headings = extractHeadings(text);
-  renderToc(tocContainerEl, headings, {
+function renderActiveToc() {
+  const pane = activePane();
+  if (!pane.fileHandle) {
+    tocContainerEl.innerHTML = '';
+    const p = document.createElement('p');
+    p.className = 'empty-hint';
+    p.textContent = 'No document open.';
+    tocContainerEl.appendChild(p);
+    return;
+  }
+  renderToc(tocContainerEl, pane.headings, {
     onHeadingClick: (slug) => {
-      if (state.mode === 'edit' && !state.splitEnabled) {
-        state.splitEnabled = true;
-        updateModeClasses();
+      if (pane.mode === 'edit' && !pane.previewSplit) {
+        pane.previewSplit = true;
+        if (pane.previewStale) renderPanePreview(pane, pane.editorApi.getValue());
+        updatePaneUi(pane);
+        updateHeaderButtons();
       }
-      requestAnimationFrame(() => scrollToHeading(previewContentEl, slug));
+      requestAnimationFrame(() => scrollToHeading(pane.previewContentEl, slug));
     },
   });
 }
 
-function onDirtyChange(isDirty) {
-  state.isDirty = isDirty;
+function setActivePane(paneId) {
+  const targetId = paneId === 'right' && state.rightOpen ? 'right' : 'left';
+  state.activePaneId = targetId;
+  panes.left.rootEl.classList.toggle('active-pane', targetId === 'left');
+  panes.right.rootEl.classList.toggle('active-pane', targetId === 'right');
   updateHeaderButtons();
+  renderActiveToc();
+  searchApi?.refresh();
 }
 
-async function confirmDiscardIfDirty() {
-  if (!state.isDirty) return true;
-  return window.confirm(`Discard unsaved changes to "${state.currentFileName}"?`);
+function syncTreeHighlights() {
+  syncActiveFiles({
+    leftPath: panes.left.isFromTree ? panes.left.filePath : null,
+    rightPath: state.rightOpen && panes.right.isFromTree ? panes.right.filePath : null,
+  });
 }
 
-function setCurrentFile(handle, text, { path, isFromTree }) {
-  state.currentFileHandle = handle;
-  state.currentFileName = handle.name;
-  state.currentFilePath = path;
-  state.isFromTree = isFromTree;
-  state.mode = 'view';
-  state.splitEnabled = false;
-  editorApi.loadContent(text);
-  updateModeClasses();
+function renderPanePreview(pane, text) {
+  const gen = ++pane.renderGen;
+  const { html, headings } = renderMarkdownWithHeadings(text);
+  pane.headings = headings;
+  pane.previewStale = false;
+  pane.previewContentEl.innerHTML = html;
+  if (pane.id === state.activePaneId) {
+    renderActiveToc();
+    searchApi?.refresh();
+  }
+  // Mermaid swaps code blocks for SVGs after the fact, so re-sync once done.
+  renderMermaidDiagrams(pane.previewContentEl).then(() => {
+    if (pane.renderGen === gen && pane.id === state.activePaneId) {
+      searchApi?.refresh();
+    }
+  });
+}
+
+function onPaneContentChange(pane, text) {
+  if (!pane.fileHandle) return;
+  // When editing in solo mode the preview is hidden, so defer HTML rendering,
+  // DOMPurify sanitization, and Mermaid until preview is actually shown.
+  if (pane.mode === 'edit' && !pane.previewSplit) {
+    pane.previewStale = true;
+    pane.headings = extractHeadings(text);
+    if (pane.id === state.activePaneId) {
+      renderActiveToc();
+      searchApi?.refresh();
+    }
+    return;
+  }
+  renderPanePreview(pane, text);
+}
+
+function onPaneDirtyChange(pane, isDirty) {
+  pane.isDirty = isDirty;
+  pane.dirtyEl.classList.toggle('hidden', !isDirty);
+  if (pane.id === state.activePaneId || !activePane().fileHandle) {
+    updateHeaderButtons();
+  }
+}
+
+async function confirmDiscardIfDirty(paneId) {
+  const pane = panes[paneId];
+  if (!pane.isDirty) return true;
+  return window.confirm(`Discard unsaved changes to "${pane.fileName}"?`);
+}
+
+async function isSameFile(handleA, pathA, handleB, pathB) {
+  if (!handleA || !handleB) return false;
+  if (handleA === handleB) return true;
+  if (!isVirtualFileHandle(handleA) && !isVirtualFileHandle(handleB)
+      && typeof handleA.isSameEntry === 'function') {
+    try {
+      return await handleA.isSameEntry(handleB);
+    } catch {
+      // Fall back to path comparison below.
+    }
+  }
+  return Boolean(pathA && pathB && pathA === pathB);
+}
+
+function clearPane(pane) {
+  pane.renderGen += 1;
+  pane.fileHandle = null;
+  pane.fileName = null;
+  pane.filePath = null;
+  pane.isFromTree = false;
+  pane.isDirty = false;
+  pane.mode = 'view';
+  pane.previewSplit = false;
+  pane.headings = [];
+  pane.previewStale = false;
+  pane.editorApi.clear();
+  pane.previewContentEl.innerHTML = '';
+  const hint = document.createElement('p');
+  hint.className = 'empty-hint';
+  hint.textContent = 'Open a markdown file to see it rendered here.';
+  pane.previewContentEl.appendChild(hint);
+  updatePaneUi(pane);
+}
+
+function openFileInPane(paneId, handle, text, { path, isFromTree, initialMode = 'view' }) {
+  const pane = panes[paneId];
+  if (paneId === 'right' && !state.rightOpen) {
+    state.rightOpen = true;
+    panes.right.rootEl.classList.remove('hidden');
+    splitResizerEl.classList.remove('hidden');
+    splitContainerEl.classList.add('has-split');
+    updatePaneUi(panes.left);
+  }
+
+  pane.fileHandle = handle;
+  pane.fileName = handle.name;
+  pane.filePath = path;
+  pane.isFromTree = isFromTree;
+  pane.mode = initialMode;
+  pane.previewSplit = false;
+  pane.previewStale = false;
+  pane.editorApi.loadContent(text);
+  updatePaneUi(pane);
+  setActivePane(paneId);
+  if (initialMode === 'edit') {
+    pane.textareaEl.focus();
+  }
+  syncTreeHighlights();
+}
+
+async function closeRightPane() {
+  if (!state.rightOpen) return;
+  if (!(await confirmDiscardIfDirty('right'))) return;
+  clearPane(panes.right);
+  state.rightOpen = false;
+  panes.right.rootEl.classList.add('hidden');
+  splitResizerEl.classList.add('hidden');
+  splitContainerEl.classList.remove('has-split');
+  panes.left.rootEl.style.flex = '';
+  panes.right.rootEl.style.flex = '';
+  updatePaneUi(panes.left);
+  setActivePane('left');
+  syncTreeHighlights();
 }
 
 async function handleOpenFile() {
-  if (!(await confirmDiscardIfDirty())) return;
+  if (!(await confirmDiscardIfDirty('left'))) return;
   try {
     const result = state.compatMode ? await pickFallbackFile() : await pickAndOpenFile();
     if (!result) return;
-    clearActiveFile();
-    setCurrentFile(result.handle, result.text, { path: null, isFromTree: false });
+    if (state.rightOpen && await isSameFile(result.handle, null, panes.right.fileHandle, panes.right.filePath)) {
+      showToast(`"${result.handle.name}" is already open in the right pane.`);
+      setActivePane('right');
+      return;
+    }
+    openFileInPane('left', result.handle, result.text, { path: null, isFromTree: false });
   } catch (err) {
     showToast(`Could not open file: ${err.message}`, true);
+  }
+}
+
+async function handleOpenFileInRightPicker() {
+  if (!(await confirmDiscardIfDirty('right'))) return;
+  try {
+    const result = state.compatMode ? await pickFallbackFile() : await pickAndOpenFile();
+    if (!result) return;
+    if (await isSameFile(result.handle, null, panes.left.fileHandle, panes.left.filePath)) {
+      showToast(`"${result.handle.name}" is already open in the left pane.`);
+      setActivePane('left');
+      return;
+    }
+    openFileInPane('right', result.handle, result.text, { path: null, isFromTree: false });
+  } catch (err) {
+    showToast(`Could not open file: ${err.message}`, true);
+  }
+}
+
+async function handleExplorerFileClick(handle, { path, isFromTree }) {
+  if (state.rightOpen && await isSameFile(handle, path, panes.right.fileHandle, panes.right.filePath)) {
+    showToast(`"${handle.name}" is already open in the right pane.`);
+    setActivePane('right');
+    return;
+  }
+  if (await isSameFile(handle, path, panes.left.fileHandle, panes.left.filePath)) {
+    setActivePane('left');
+    return;
+  }
+  if (!(await confirmDiscardIfDirty('left'))) return;
+  try {
+    const { text } = await readFile(handle);
+    openFileInPane('left', handle, text, { path, isFromTree });
+  } catch (err) {
+    showToast(`Could not read file: ${err.message}`, true);
+  }
+}
+
+async function handleExplorerOpenSplit(handle, { path, isFromTree }) {
+  if (await isSameFile(handle, path, panes.left.fileHandle, panes.left.filePath)) {
+    showToast(`"${handle.name}" is already open in the left pane.`);
+    setActivePane('left');
+    return;
+  }
+  if (state.rightOpen && await isSameFile(handle, path, panes.right.fileHandle, panes.right.filePath)) {
+    setActivePane('right');
+    return;
+  }
+  if (!(await confirmDiscardIfDirty('right'))) return;
+  try {
+    const { text } = await readFile(handle);
+    openFileInPane('right', handle, text, { path, isFromTree });
+  } catch (err) {
+    showToast(`Could not read file: ${err.message}`, true);
   }
 }
 
@@ -154,10 +410,23 @@ function defaultDateFileName() {
   return `${yyyy}${mm}${dd}.md`;
 }
 
-function normalizeMdFileName(rawName) {
+function validateEntryName(rawName) {
   const trimmed = rawName.trim();
-  if (!trimmed) return null;
-  return /\.(md|markdown)$/i.test(trimmed) ? trimmed : `${trimmed}.md`;
+  if (!trimmed) return { ok: false, silent: true };
+  if (/[\\/\x00-\x1f]/.test(trimmed) || trimmed === '.' || trimmed === '..') {
+    return { ok: false, error: 'Name cannot contain "/", "\\", or control characters.' };
+  }
+  if (trimmed.startsWith('.') || trimmed === 'node_modules') {
+    return { ok: false, error: 'Hidden names (starting with ".") and "node_modules" are not supported.' };
+  }
+  return { ok: true, name: trimmed };
+}
+
+function normalizeMdFileName(rawName) {
+  const validated = validateEntryName(rawName);
+  if (!validated.ok) return validated;
+  const name = /\.(md|markdown)$/i.test(validated.name) ? validated.name : `${validated.name}.md`;
+  return { ok: true, name };
 }
 
 function parentPathOf(path) {
@@ -165,16 +434,39 @@ function parentPathOf(path) {
   return idx === -1 ? '' : path.slice(0, idx);
 }
 
+function joinPath(parentPath, name) {
+  return parentPath ? `${parentPath}/${name}` : name;
+}
+
 // Prompts for a filename (defaulting to today's date), checks for a
 // same-name collision with a confirm(), then writes `contents` into
 // `dirHandle`. Returns { handle, name } on success, null if cancelled.
-async function createFileWithPrompt(dirHandle, promptText, contents) {
+async function createFileWithPrompt(dirHandle, promptText, contents, parentPath) {
   const rawName = window.prompt(promptText, defaultDateFileName());
   if (rawName === null) return null;
-  const name = normalizeMdFileName(rawName);
-  if (!name) return null;
+  const parsed = normalizeMdFileName(rawName);
+  if (!parsed.ok) {
+    if (!parsed.silent) showToast(parsed.error, true);
+    return null;
+  }
+  const { name } = parsed;
+  const targetPath = joinPath(parentPath, name);
+  if (state.rightOpen && panes.right.isFromTree && panes.right.filePath === targetPath) {
+    showToast(`Cannot overwrite "${name}" while it is open in the right pane.`, true);
+    return null;
+  }
   try {
-    if (await fileExistsInDir(dirHandle, name)) {
+    let exists = false;
+    try {
+      exists = await fileExistsInDir(dirHandle, name);
+    } catch (err) {
+      if (err.name === 'TypeMismatchError') {
+        showToast(`A folder named "${name}" already exists.`, true);
+        return null;
+      }
+      throw err;
+    }
+    if (exists) {
       const overwrite = window.confirm(`"${name}" already exists in this folder. Overwrite it?`);
       if (!overwrite) return null;
     }
@@ -188,14 +480,19 @@ async function createFileWithPrompt(dirHandle, promptText, contents) {
 }
 
 async function handleCopyFile(sourceHandle, parentDirHandle, sourcePath) {
-  if (!(await confirmDiscardIfDirty())) return null;
+  if (!(await confirmDiscardIfDirty('left'))) return null;
   try {
     const { text } = await readFile(sourceHandle);
-    const created = await createFileWithPrompt(parentDirHandle, `Copy "${sourceHandle.name}" as:`, text);
-    if (!created) return null;
     const parentPath = parentPathOf(sourcePath);
-    const path = parentPath ? `${parentPath}/${created.name}` : created.name;
-    setCurrentFile(created.handle, text, { path, isFromTree: true });
+    const created = await createFileWithPrompt(
+      parentDirHandle,
+      `Copy "${sourceHandle.name}" as:`,
+      text,
+      parentPath,
+    );
+    if (!created) return null;
+    const path = joinPath(parentPath, created.name);
+    openFileInPane('left', created.handle, text, { path, isFromTree: true });
     return { ...created, path };
   } catch (err) {
     showToast(`Could not copy file: ${err.message}`, true);
@@ -204,31 +501,72 @@ async function handleCopyFile(sourceHandle, parentDirHandle, sourcePath) {
 }
 
 async function handleCreateFileInFolder(dirHandle, parentPath) {
-  if (!(await confirmDiscardIfDirty())) return null;
-  const created = await createFileWithPrompt(dirHandle, `New file in "${dirHandle.name}":`, '');
+  if (!(await confirmDiscardIfDirty('left'))) return null;
+  const created = await createFileWithPrompt(dirHandle, `New file in "${dirHandle.name}":`, '', parentPath);
   if (!created) return null;
-  const path = `${parentPath}/${created.name}`;
-  setCurrentFile(created.handle, '', { path, isFromTree: true });
+  const path = joinPath(parentPath, created.name);
+  openFileInPane('left', created.handle, '', { path, isFromTree: true, initialMode: 'edit' });
   return { ...created, path };
 }
 
-async function renderTree() {
+async function handleCreateFolderInFolder(dirHandle, parentPath) {
+  const rawName = window.prompt(`New folder in "${dirHandle.name}":`, '');
+  if (rawName === null) return null;
+  const validated = validateEntryName(rawName);
+  if (!validated.ok) {
+    if (!validated.silent) showToast(validated.error, true);
+    return null;
+  }
+  const { name } = validated;
   try {
-    await renderFileTree(fileTreeEl, state.rootDirHandle, {
-      onBeforeNavigate: confirmDiscardIfDirty,
-      // Compat mode has no write-back: hide the new-file and copy buttons.
+    let exists = false;
+    try {
+      exists = await dirExistsInDir(dirHandle, name);
+    } catch (err) {
+      if (err.name === 'TypeMismatchError') {
+        showToast(`A file named "${name}" already exists.`, true);
+        return null;
+      }
+      throw err;
+    }
+    if (exists) {
+      showToast(`Folder "${name}" already exists.`, true);
+      return null;
+    }
+    const handle = await createDirInDir(dirHandle, name);
+    showToast(`Created folder "${name}".`);
+    return { handle, name, path: joinPath(parentPath, name) };
+  } catch (err) {
+    showToast(`Could not create folder "${name}": ${err.message}`, true);
+    return null;
+  }
+}
+
+async function handleCreateRootFile() {
+  if (!state.rootConnected || !state.rootDirHandle) return;
+  const created = await handleCreateFileInFolder(state.rootDirHandle, '');
+  if (created) treeApi?.insertRootFile(created);
+}
+
+async function handleCreateRootFolder() {
+  if (!state.rootConnected || !state.rootDirHandle) return;
+  const created = await handleCreateFolderInFolder(state.rootDirHandle, '');
+  if (created) treeApi?.insertRootFolder(created);
+}
+
+async function renderTree() {
+  if (!state.rootDirHandle) return;
+  try {
+    treeApi = await renderFileTree(fileTreeEl, state.rootDirHandle, {
+      // Compat mode has no write-back: hide new-file, new-folder, and copy buttons.
       readOnly: state.compatMode,
-      onFileClick: async (handle, { path, isFromTree }) => {
-        try {
-          const { text } = await readFile(handle);
-          setCurrentFile(handle, text, { path, isFromTree });
-        } catch (err) {
-          showToast(`Could not read file: ${err.message}`, true);
-        }
-      },
+      onFileClick: handleExplorerFileClick,
+      onOpenSplit: handleExplorerOpenSplit,
       onCopyFile: handleCopyFile,
       onCreateFile: handleCreateFileInFolder,
+      onCreateFolder: handleCreateFolderInFolder,
     });
+    syncTreeHighlights();
   } catch (err) {
     showToast(`Could not read folder: ${err.message}`, true);
   }
@@ -246,10 +584,9 @@ async function refreshRecentFolders() {
 async function openRootFolder(dirHandle) {
   state.rootDirHandle = dirHandle;
   state.rootDirName = dirHandle.name;
+  state.rootConnected = true;
   btnReconnect.classList.add('hidden');
-  // Compat-mode trees are an in-memory snapshot of the picked folder, so a
-  // refresh would just re-render the same data; keep the button hidden.
-  btnRefreshTree.classList.toggle('hidden', state.compatMode);
+  updateFolderActionButtons();
   await renderTree();
   // Virtual folder handles can't be persisted (and need no permission
   // re-grant), so skip the recent-folders bookkeeping in compat mode.
@@ -263,8 +600,6 @@ async function openRootFolder(dirHandle) {
 async function handleOpenFolder() {
   try {
     if (state.compatMode) {
-      // No File System Access API: build an in-memory tree from a
-      // webkitdirectory picker. Files open read-only; Save downloads a copy.
       if (!supportsDirectoryInput()) {
         showToast('This browser cannot pick folders. Use "Open File" to open a single file instead.', true);
         return;
@@ -324,13 +659,16 @@ async function tryRestorePersistedFolder() {
   try {
     const perm = await queryDirPermission(dirHandle);
     if (perm === 'granted') {
-      btnRefreshTree.classList.remove('hidden');
+      state.rootConnected = true;
+      updateFolderActionButtons();
       await renderTree();
       state.activeRecentFolderId = await addRecentFolder(dirHandle);
       await refreshRecentFolders();
     } else {
+      state.rootConnected = false;
       btnReconnect.textContent = `Reconnect to "${dirHandle.name}"`;
       btnReconnect.classList.remove('hidden');
+      updateFolderActionButtons();
     }
   } catch (err) {
     console.warn('Could not check folder permission:', err);
@@ -338,47 +676,131 @@ async function tryRestorePersistedFolder() {
 }
 
 function handleToggleMode() {
-  if (!state.currentFileHandle) return;
-  state.mode = state.mode === 'edit' ? 'view' : 'edit';
-  updateModeClasses();
-  if (state.mode === 'edit') editorTextarea.focus();
+  const pane = activePane();
+  if (!pane.fileHandle) return;
+  pane.mode = pane.mode === 'edit' ? 'view' : 'edit';
+  if (pane.mode === 'view' && pane.previewStale) {
+    renderPanePreview(pane, pane.editorApi.getValue());
+  }
+  updatePaneUi(pane);
+  updateHeaderButtons();
+  searchApi?.refresh();
+  if (pane.mode === 'edit') pane.textareaEl.focus();
 }
 
-function handleToggleSplit() {
-  if (state.mode !== 'edit') return;
-  state.splitEnabled = !state.splitEnabled;
-  updateModeClasses();
+function handleTogglePreviewSplit() {
+  const pane = activePane();
+  if (pane.mode !== 'edit') return;
+  pane.previewSplit = !pane.previewSplit;
+  if (pane.previewSplit && pane.previewStale) {
+    renderPanePreview(pane, pane.editorApi.getValue());
+  }
+  updatePaneUi(pane);
+  updateHeaderButtons();
+  searchApi?.refresh();
 }
 
 async function handleSaveClick() {
-  if (!state.currentFileHandle) return;
-  const handle = state.currentFileHandle;
+  const pane = activePane();
+  if (!pane.fileHandle) return;
+  const handle = pane.fileHandle;
   // Compat mode: nothing is overwritten, so no confirmation is needed —
   // saveFile() downloads a copy for virtual handles.
   const isVirtual = isVirtualFileHandle(handle);
   if (!isVirtual && !state.confirmedOverwriteHandles.has(handle)) {
     const confirmed = window.confirm(
-      `Save changes to "${state.currentFileName}"? This will overwrite the original file.`,
+      `Save changes to "${pane.fileName}"? This will overwrite the original file.`,
     );
     if (!confirmed) return;
     state.confirmedOverwriteHandles.add(handle);
   }
   try {
-    await saveFile(handle, editorApi.getValue());
-    editorApi.markSaved();
-    showToast(isVirtual ? `Downloaded "${state.currentFileName}".` : `Saved "${state.currentFileName}".`);
+    await saveFile(handle, pane.editorApi.getValue());
+    pane.editorApi.markSaved();
+    showToast(isVirtual ? `Downloaded "${pane.fileName}".` : `Saved "${pane.fileName}".`);
   } catch (err) {
     showToast(`Could not save file: ${err.message}`, true);
   }
 }
 
+function initSplitResizer() {
+  let dragging = false;
+  let startX = 0;
+  let startLeftWidth = 0;
+  let totalWidth = 0;
+
+  splitResizerEl.addEventListener('pointerdown', (e) => {
+    if (!state.rightOpen) return;
+    dragging = true;
+    startX = e.clientX;
+    startLeftWidth = panes.left.rootEl.getBoundingClientRect().width;
+    totalWidth = splitContainerEl.getBoundingClientRect().width - splitResizerEl.offsetWidth;
+    splitResizerEl.setPointerCapture(e.pointerId);
+    splitResizerEl.classList.add('dragging');
+    document.body.style.userSelect = 'none';
+  });
+
+  splitResizerEl.addEventListener('pointermove', (e) => {
+    if (!dragging || totalWidth <= 0) return;
+    const minPx = totalWidth * 0.2;
+    const maxPx = totalWidth * 0.8;
+    const clamped = Math.min(maxPx, Math.max(minPx, startLeftWidth + (e.clientX - startX)));
+    const pct = (clamped / totalWidth) * 100;
+    panes.left.rootEl.style.flex = `0 0 ${pct}%`;
+    panes.right.rootEl.style.flex = '1 1 0%';
+  });
+
+  function endDrag() {
+    if (!dragging) return;
+    dragging = false;
+    splitResizerEl.classList.remove('dragging');
+    document.body.style.userSelect = '';
+  }
+  splitResizerEl.addEventListener('pointerup', endDrag);
+  splitResizerEl.addEventListener('pointercancel', endDrag);
+
+  splitResizerEl.addEventListener('dblclick', () => {
+    panes.left.rootEl.style.flex = '';
+    panes.right.rootEl.style.flex = '';
+  });
+}
+
+function initPane(pane) {
+  pane.editorApi = initEditor(pane.textareaEl, {
+    onChange: (text) => onPaneContentChange(pane, text),
+    onDirtyChange: (isDirty) => onPaneDirtyChange(pane, isDirty),
+  });
+  buildToolbar(pane.toolbarEl, pane.textareaEl);
+
+  const activate = (e) => {
+    if (pane.closeBtn && e.target.closest('.pane-close-btn')) return;
+    if (pane.openRightBtn && e.target.closest('.pane-open-right-btn')) return;
+    if (state.activePaneId !== pane.id) setActivePane(pane.id);
+  };
+  pane.rootEl.addEventListener('pointerdown', activate);
+  pane.rootEl.addEventListener('focusin', activate);
+
+  if (pane.openRightBtn) {
+    pane.openRightBtn.appendChild(createIcon('split-right'));
+    pane.openRightBtn.addEventListener('click', handleOpenFileInRightPicker);
+  }
+  if (pane.closeBtn) {
+    pane.closeBtn.addEventListener('click', closeRightPane);
+  }
+}
+
 function wireButtons() {
+  btnNewFile.appendChild(createIcon('new-file'));
+  btnNewFolder.appendChild(createIcon('new-folder'));
+
   btnOpenFile.addEventListener('click', handleOpenFile);
   btnOpenFolder.addEventListener('click', handleOpenFolder);
   btnReconnect.addEventListener('click', handleReconnect);
+  btnNewFile.addEventListener('click', handleCreateRootFile);
+  btnNewFolder.addEventListener('click', handleCreateRootFolder);
   btnRefreshTree.addEventListener('click', renderTree);
   btnToggleMode.addEventListener('click', handleToggleMode);
-  btnToggleSplit.addEventListener('click', handleToggleSplit);
+  btnToggleSplit.addEventListener('click', handleTogglePreviewSplit);
   btnSave.addEventListener('click', handleSaveClick);
   btnSidebarToggle.addEventListener('click', () => sidebarEl.classList.toggle('open'));
 
@@ -406,7 +828,7 @@ function setupKeyboardShortcuts() {
 
 function setupBeforeUnload() {
   window.addEventListener('beforeunload', (e) => {
-    if (state.isDirty) {
+    if (panes.left.isDirty || panes.right.isDirty) {
       e.preventDefault();
       e.returnValue = '';
     }
@@ -430,13 +852,22 @@ async function init() {
     resizerEl: sidebarResizerEl,
     collapseBtn: btnSidebarCollapse,
   });
-  editorApi = initEditor(editorTextarea, { onChange: refreshPreviewAndToc, onDirtyChange });
-  buildToolbar(formatToolbarEl, editorTextarea);
+  initPane(panes.left);
+  initPane(panes.right);
+  initSplitResizer();
+
   searchApi = initSearch({
     overlayEl: document.getElementById('search-overlay'),
-    textareaEl: editorTextarea,
-    previewEl: previewContentEl,
-    previewPaneEl: document.getElementById('preview-pane'),
+    getTarget: () => {
+      const pane = activePane();
+      return {
+        hasFile: !!pane.fileHandle,
+        textareaEl: pane.textareaEl,
+        previewEl: pane.previewContentEl,
+        previewPaneEl: pane.previewPaneEl,
+        isViewMode: pane.mode === 'view',
+      };
+    },
     findInputEl: document.getElementById('search-find'),
     replaceInputEl: document.getElementById('search-replace'),
     matchLabelEl: document.getElementById('search-match-label'),
@@ -445,14 +876,16 @@ async function init() {
     replaceOneBtn: document.getElementById('search-replace-one'),
     replaceAllBtn: document.getElementById('search-replace-all'),
     closeBtn: document.getElementById('search-close'),
-    isViewMode: () => state.mode === 'view',
     showToast,
   });
 
   wireButtons();
   setupKeyboardShortcuts();
   setupBeforeUnload();
-  updateModeClasses();
+  updatePaneUi(panes.left);
+  updatePaneUi(panes.right);
+  updateFolderActionButtons();
+  setActivePane('left');
 
   // No persisted folder handles or permission re-grants in compat mode.
   if (!state.compatMode) {

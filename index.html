@@ -19,7 +19,7 @@
     <button id="btn-open-folder" title="Open a folder">Open Folder</button>
     <button id="btn-reconnect" class="hidden" title="Reconnect to your last folder">Reconnect to Folder</button>
     <span class="spacer"></span>
-    <button id="btn-toggle-split" title="Toggle split preview" disabled aria-pressed="false">Split View</button>
+    <button id="btn-toggle-split" title="Toggle side-by-side editor and live preview" disabled aria-pressed="false">Live Preview</button>
     <button id="btn-toggle-theme" title="Switch to dark theme" aria-label="Switch to dark theme">🌙</button>
     <button id="btn-save" title="Save (Ctrl/Cmd+S)" disabled>Save</button>
     <button id="btn-toggle-mode" title="Toggle edit mode (Ctrl/Cmd+E)" disabled>Edit</button>
@@ -44,7 +44,11 @@
         <button class="section-header" data-target="file-tree">
           <span class="chevron">▾</span> Files
         </button>
-        <button id="btn-refresh-tree" class="icon-btn hidden" title="Refresh folder">↻</button>
+        <div class="section-header-actions">
+          <button id="btn-new-file" class="icon-btn" title="Open a folder first to create a file" aria-label="New file" disabled></button>
+          <button id="btn-new-folder" class="icon-btn" title="Open a folder first to create a folder" aria-label="New folder" disabled></button>
+          <button id="btn-refresh-tree" class="icon-btn hidden" title="Refresh folder" aria-label="Refresh folder">↻</button>
+        </div>
       </div>
       <div id="file-tree" class="section-body" role="tree" aria-label="Folder contents">
         <p class="empty-hint">No folder open.</p>
@@ -63,15 +67,47 @@
   </nav>
   <div id="sidebar-resizer" title="Drag to resize · double-click to reset"></div>
 
-  <main id="content-area" class="mode-view">
-    <div id="format-toolbar" class="hidden"></div>
-    <div class="panes">
-      <div id="editor-pane">
-        <textarea id="editor" spellcheck="false" placeholder="Open a markdown file to begin..."></textarea>
-      </div>
-      <div id="preview-pane">
-        <div id="preview-content"><p class="empty-hint">Open a markdown file to see it rendered here.</p></div>
-      </div>
+  <main id="content-area">
+    <div id="doc-split-container">
+      <section id="pane-left" class="doc-pane active-pane mode-view" data-pane="left" aria-label="Left document">
+        <div class="pane-header hidden">
+          <span class="pane-title">No file open</span>
+          <span class="pane-dirty hidden" title="Unsaved changes">●</span>
+          <span class="pane-mode-badge hidden">Editing</span>
+          <span class="spacer"></span>
+          <button class="icon-btn pane-open-right-btn" title="Open a file in split view" aria-label="Open a file in split view"></button>
+        </div>
+        <div class="format-toolbar hidden"></div>
+        <div class="panes">
+          <div class="editor-pane">
+            <textarea class="editor-input" spellcheck="false" placeholder="Open a markdown file to begin..."></textarea>
+          </div>
+          <div class="preview-pane">
+            <div class="preview-content"><p class="empty-hint">Open a markdown file to see it rendered here.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <div id="split-resizer" class="hidden" title="Drag to resize · double-click to reset"></div>
+
+      <section id="pane-right" class="doc-pane mode-view hidden" data-pane="right" aria-label="Right document">
+        <div class="pane-header">
+          <span class="pane-title">No file open</span>
+          <span class="pane-dirty hidden" title="Unsaved changes">●</span>
+          <span class="pane-mode-badge hidden">Editing</span>
+          <span class="spacer"></span>
+          <button class="icon-btn pane-close-btn" title="Close split view" aria-label="Close split view">✕</button>
+        </div>
+        <div class="format-toolbar hidden"></div>
+        <div class="panes">
+          <div class="editor-pane">
+            <textarea class="editor-input" spellcheck="false" placeholder="Open a markdown file to begin..."></textarea>
+          </div>
+          <div class="preview-pane">
+            <div class="preview-content"><p class="empty-hint">Open a markdown file to see it rendered here.</p></div>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 </div>

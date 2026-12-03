@@ -9,11 +9,12 @@ const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, td, th, pre, blockquote, 
 const supportsHighlights = typeof CSS !== 'undefined' && 'highlights' in CSS
   && typeof Highlight !== 'undefined';
 
-export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, findInputEl,
+export function initSearch({ overlayEl, getTarget, findInputEl,
   replaceInputEl, matchLabelEl, prevBtn, nextBtn, replaceOneBtn, replaceAllBtn, closeBtn,
-  isViewMode, showToast }) {
+  showToast }) {
   let matches = [];
   let activeIndex = -1;
+  let lastPreviewEl = null;
   // View mode only: the preview's text nodes with their offsets into the
   // concatenated text that matches index into, and one Range per match.
   let segments = [];
@@ -21,7 +22,7 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
 
   // Concatenates the preview's text so matches can span inline elements
   // (e.g. "foo **bar**"); a newline between blocks stops them spanning those.
-  function collectPreviewText() {
+  function collectPreviewText(previewEl) {
     segments = [];
     let text = '';
     let lastBlock = null;
@@ -67,7 +68,8 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
 
   function paintHighlights() {
     if (!supportsHighlights) return;
-    if (!isViewMode() || !isOpen() || ranges.length === 0) {
+    const { isViewMode, hasFile } = getTarget();
+    if (!hasFile || !isViewMode || !isOpen() || ranges.length === 0) {
       clearHighlights();
       return;
     }
@@ -84,12 +86,17 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
   }
 
   function computeMatches() {
+    const target = getTarget();
+    const { hasFile, isViewMode, textareaEl, previewEl } = target;
+    if (lastPreviewEl !== previewEl) {
+      lastPreviewEl = previewEl;
+      activeIndex = -1;
+    }
     const query = findInputEl.value;
-    const viewMode = isViewMode();
     matches = [];
     ranges = [];
-    if (query) {
-      const text = viewMode ? collectPreviewText() : textareaEl.value;
+    if (hasFile && query) {
+      const text = isViewMode ? collectPreviewText(previewEl) : textareaEl.value;
       let idx = 0;
       while (true) {
         const found = text.indexOf(query, idx);
@@ -98,7 +105,7 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
         idx = found + query.length;
       }
     }
-    if (viewMode) ranges = matches.map((m) => toRange(m, m + query.length));
+    if (hasFile && isViewMode) ranges = matches.map((m) => toRange(m, m + query.length));
     if (activeIndex >= matches.length) activeIndex = matches.length - 1;
     updateLabel();
     paintHighlights();
@@ -112,7 +119,7 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
 
   // Scrolls the preview pane only if the match isn't already visible, and
   // leaves focus in the find input so Enter keeps stepping through matches.
-  function revealRange(range) {
+  function revealRange(range, previewPaneEl) {
     const rect = range.getBoundingClientRect();
     const paneRect = previewPaneEl.getBoundingClientRect();
     if (rect.top < paneRect.top || rect.bottom > paneRect.bottom) {
@@ -127,9 +134,10 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
 
   function goToMatch(index) {
     if (matches.length === 0) return;
+    const { isViewMode, textareaEl, previewPaneEl } = getTarget();
     activeIndex = ((index % matches.length) + matches.length) % matches.length;
-    if (isViewMode()) {
-      revealRange(ranges[activeIndex]);
+    if (isViewMode) {
+      revealRange(ranges[activeIndex], previewPaneEl);
     } else {
       const start = matches[activeIndex];
       textareaEl.focus();
@@ -150,6 +158,8 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
   }
 
   function replaceOne() {
+    const { hasFile, isViewMode, textareaEl } = getTarget();
+    if (!hasFile || isViewMode) return;
     if (matches.length === 0 || activeIndex === -1) {
       findNext();
       if (matches.length === 0) return;
@@ -167,6 +177,8 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
   }
 
   function replaceAll() {
+    const { hasFile, isViewMode, textareaEl } = getTarget();
+    if (!hasFile || isViewMode) return;
     const query = findInputEl.value;
     if (!query) return;
     const replacement = replaceInputEl.value;
@@ -185,13 +197,15 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
 
   // The replace row only makes sense while editing.
   function applyMode() {
-    const viewMode = isViewMode();
-    overlayEl.classList.toggle('find-only', viewMode);
-    overlayEl.setAttribute('aria-label', viewMode ? 'Find' : 'Find and replace');
+    const { isViewMode } = getTarget();
+    overlayEl.classList.toggle('find-only', isViewMode);
+    overlayEl.setAttribute('aria-label', isViewMode ? 'Find' : 'Find and replace');
   }
 
   function selectedText() {
-    if (!isViewMode()) {
+    const { hasFile, isViewMode, textareaEl, previewEl } = getTarget();
+    if (!hasFile) return '';
+    if (!isViewMode) {
       return textareaEl.value.slice(textareaEl.selectionStart, textareaEl.selectionEnd);
     }
     const selection = window.getSelection();
@@ -206,7 +220,7 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
     applyMode();
     overlayEl.classList.remove('hidden');
     computeMatches();
-    if (isViewMode() && matches.length > 0) goToMatch(Math.max(activeIndex, 0));
+    if (getTarget().isViewMode && matches.length > 0) goToMatch(Math.max(activeIndex, 0));
     findInputEl.focus();
     findInputEl.select();
   }
@@ -214,14 +228,16 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
   function close() {
     overlayEl.classList.add('hidden');
     clearHighlights();
-    if (!isViewMode()) textareaEl.focus();
+    const { hasFile, isViewMode, textareaEl } = getTarget();
+    if (hasFile && !isViewMode) textareaEl.focus();
   }
 
   function isOpen() {
     return !overlayEl.classList.contains('hidden');
   }
 
-  // Re-syncs an open overlay after the mode flips or the preview re-renders.
+  // Re-syncs an open overlay after the mode flips, active pane changes,
+  // or the preview re-renders.
   function refresh() {
     if (!isOpen()) return;
     applyMode();
@@ -242,7 +258,7 @@ export function initSearch({ overlayEl, textareaEl, previewEl, previewPaneEl, fi
     computeMatches();
     // Editing jumps via the textarea, which would steal focus mid-typing;
     // the preview doesn't, so it can search as you type.
-    if (isViewMode() && matches.length > 0) goToMatch(0);
+    if (getTarget().isViewMode && matches.length > 0) goToMatch(0);
   });
   findInputEl.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {

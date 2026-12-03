@@ -55,11 +55,11 @@ export function extractHeadings(markdownText) {
     });
 }
 
-// Renders markdown to sanitized HTML. Heading IDs are assigned from the same
-// slug list `extractHeadings` produces (consumed in order), so ToC links and
-// rendered heading ids always agree.
-export function renderMarkdown(markdownText) {
-  const headings = extractHeadings(markdownText || '');
+// Renders markdown to sanitized HTML and returns both the HTML and extracted
+// headings in a single pass, so callers don't have to lex the document twice.
+export function renderMarkdownWithHeadings(markdownText) {
+  const source = markdownText || '';
+  const headings = extractHeadings(source);
   let cursor = 0;
 
   const renderer = new window.marked.Renderer();
@@ -83,6 +83,11 @@ export function renderMarkdown(markdownText) {
     return `<a href="${safeHref}"${titleAttr} target="_blank" rel="noopener noreferrer">${text}</a>`;
   };
 
-  const rawHtml = window.marked.parse(markdownText || '', { renderer });
-  return window.DOMPurify.sanitize(rawHtml, { ADD_ATTR: ['target', 'rel'] });
+  const rawHtml = window.marked.parse(source, { renderer });
+  const html = window.DOMPurify.sanitize(rawHtml, { ADD_ATTR: ['target', 'rel'] });
+  return { html, headings };
+}
+
+export function renderMarkdown(markdownText) {
+  return renderMarkdownWithHeadings(markdownText).html;
 }

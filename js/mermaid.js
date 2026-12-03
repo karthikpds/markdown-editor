@@ -27,16 +27,26 @@ function effectiveAppTheme() {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
+let renderQueue = Promise.resolve();
+
 // Renders every <pre class="mermaid"> under containerEl in place, matching
-// the app's current light/dark theme.
-export async function renderMermaidDiagrams(containerEl) {
+// the app's current light/dark theme. Calls are serialized so rendering
+// diagrams in both split panes concurrently doesn't race on global state.
+export function renderMermaidDiagrams(containerEl) {
   const nodes = containerEl.querySelectorAll('pre.mermaid');
-  if (nodes.length === 0) return;
-  try {
-    const mermaid = await loadMermaid();
-    mermaid.initialize({ startOnLoad: false, theme: effectiveAppTheme() === 'dark' ? 'dark' : 'default' });
-    await mermaid.run({ nodes: Array.from(nodes), suppressErrors: true });
-  } catch (err) {
-    console.error('Mermaid render failed:', err);
-  }
+  if (nodes.length === 0) return Promise.resolve();
+  const task = renderQueue.then(async () => {
+    // Re-query in case the pane was cleared or replaced while waiting.
+    const liveNodes = containerEl.querySelectorAll('pre.mermaid');
+    if (liveNodes.length === 0) return;
+    try {
+      const mermaid = await loadMermaid();
+      mermaid.initialize({ startOnLoad: false, theme: effectiveAppTheme() === 'dark' ? 'dark' : 'default' });
+      await mermaid.run({ nodes: Array.from(liveNodes), suppressErrors: true });
+    } catch (err) {
+      console.error('Mermaid render failed:', err);
+    }
+  });
+  renderQueue = task.catch(() => {});
+  return task;
 }

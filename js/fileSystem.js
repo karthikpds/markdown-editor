@@ -112,9 +112,32 @@ export async function fileExistsInDir(dirHandle, name) {
 // Creates (or overwrites) a file named `name` inside `dirHandle` with
 // `contents`, and returns its handle.
 export async function createFileInDir(dirHandle, name, contents) {
+  const granted = await verifyWritePermission(dirHandle);
+  if (!granted) {
+    throw new Error('Write permission was not granted for this folder.');
+  }
   const fileHandle = await dirHandle.getFileHandle(name, { create: true });
   await saveFile(fileHandle, contents);
   return fileHandle;
+}
+
+export async function dirExistsInDir(dirHandle, name) {
+  try {
+    await dirHandle.getDirectoryHandle(name);
+    return true;
+  } catch (err) {
+    if (err.name === 'NotFoundError') return false;
+    throw err;
+  }
+}
+
+// Creates a subfolder named `name` inside `dirHandle` and returns its handle.
+export async function createDirInDir(dirHandle, name) {
+  const granted = await verifyWritePermission(dirHandle);
+  if (!granted) {
+    throw new Error('Write permission was not granted for this folder.');
+  }
+  return dirHandle.getDirectoryHandle(name, { create: true });
 }
 
 const SKIP_NAMES = new Set(['node_modules', '.git']);
