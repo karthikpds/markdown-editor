@@ -871,6 +871,7 @@ async function init() {
     findInputEl: document.getElementById('search-find'),
     replaceInputEl: document.getElementById('search-replace'),
     matchLabelEl: document.getElementById('search-match-label'),
+    caseBtn: document.getElementById('search-case'),
     prevBtn: document.getElementById('search-prev'),
     nextBtn: document.getElementById('search-next'),
     replaceOneBtn: document.getElementById('search-replace-one'),

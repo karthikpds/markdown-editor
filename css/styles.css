@@ -99,6 +99,7 @@ button {
 button:hover:not(:disabled) { background: var(--bg-tertiary); }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 button[aria-pressed="true"] { background: var(--accent-color); color: #fff; border-color: var(--accent-color); }
+button[aria-pressed="true"]:hover:not(:disabled) { background: var(--accent-color-hover); }
 
 .icon-btn {
   padding: 4px 8px;
@@ -577,6 +578,7 @@ button[aria-pressed="true"] { background: var(--accent-color); color: #fff; bord
   min-width: 40px;
   text-align: center;
 }
+#search-case { font-size: 0.78rem; font-weight: 600; }
 /* Find matches in the rendered preview (CSS Custom Highlight API). */
 ::highlight(search-match) { background-color: rgba(250, 204, 21, 0.45); }
 ::highlight(search-active) { background-color: #f59e0b; color: #1a1d21; }

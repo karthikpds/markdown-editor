@@ -10,11 +10,12 @@ const supportsHighlights = typeof CSS !== 'undefined' && 'highlights' in CSS
   && typeof Highlight !== 'undefined';
 
 export function initSearch({ overlayEl, getTarget, findInputEl,
-  replaceInputEl, matchLabelEl, prevBtn, nextBtn, replaceOneBtn, replaceAllBtn, closeBtn,
-  showToast }) {
+  replaceInputEl, matchLabelEl, caseBtn, prevBtn, nextBtn, replaceOneBtn, replaceAllBtn,
+  closeBtn, showToast }) {
   let matches = [];
   let activeIndex = -1;
   let lastPreviewEl = null;
+  let caseSensitive = false;
   // View mode only: the preview's text nodes with their offsets into the
   // concatenated text that matches index into, and one Range per match.
   let segments = [];
@@ -85,6 +86,11 @@ export function initSearch({ overlayEl, getTarget, findInputEl,
     CSS.highlights.set('search-active', active);
   }
 
+  function buildRegex(query) {
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(escaped, caseSensitive ? 'g' : 'gi');
+  }
+
   function computeMatches() {
     const target = getTarget();
     const { hasFile, isViewMode, textareaEl, previewEl } = target;
@@ -97,15 +103,12 @@ export function initSearch({ overlayEl, getTarget, findInputEl,
     ranges = [];
     if (hasFile && query) {
       const text = isViewMode ? collectPreviewText(previewEl) : textareaEl.value;
-      let idx = 0;
-      while (true) {
-        const found = text.indexOf(query, idx);
-        if (found === -1) break;
-        matches.push(found);
-        idx = found + query.length;
+      const regex = buildRegex(query);
+      for (let match = regex.exec(text); match; match = regex.exec(text)) {
+        matches.push({ start: match.index, end: match.index + match[0].length });
       }
     }
-    if (hasFile && isViewMode) ranges = matches.map((m) => toRange(m, m + query.length));
+    if (hasFile && isViewMode) ranges = matches.map((m) => toRange(m.start, m.end));
     if (activeIndex >= matches.length) activeIndex = matches.length - 1;
     updateLabel();
     paintHighlights();
@@ -139,9 +142,9 @@ export function initSearch({ overlayEl, getTarget, findInputEl,
     if (isViewMode) {
       revealRange(ranges[activeIndex], previewPaneEl);
     } else {
-      const start = matches[activeIndex];
+      const { start, end } = matches[activeIndex];
       textareaEl.focus();
-      textareaEl.setSelectionRange(start, start + findInputEl.value.length);
+      textareaEl.setSelectionRange(start, end);
     }
     updateLabel();
     paintHighlights();
@@ -164,15 +167,14 @@ export function initSearch({ overlayEl, getTarget, findInputEl,
       findNext();
       if (matches.length === 0) return;
     }
-    const query = findInputEl.value;
     const replacement = replaceInputEl.value;
-    const start = matches[activeIndex];
+    const { start, end } = matches[activeIndex];
     const value = textareaEl.value;
-    textareaEl.value = value.slice(0, start) + replacement + value.slice(start + query.length);
+    textareaEl.value = value.slice(0, start) + replacement + value.slice(end);
     notifyProgrammaticChange(textareaEl);
     const nextPos = start + replacement.length;
     computeMatches();
-    const nextIdx = matches.findIndex((m) => m >= nextPos);
+    const nextIdx = matches.findIndex((m) => m.start >= nextPos);
     goToMatch(nextIdx === -1 ? 0 : nextIdx);
   }
 
@@ -183,13 +185,17 @@ export function initSearch({ overlayEl, getTarget, findInputEl,
     if (!query) return;
     const replacement = replaceInputEl.value;
     const value = textareaEl.value;
-    const parts = value.split(query);
-    const count = parts.length - 1;
+    const regex = buildRegex(query);
+    let count = 0;
+    const nextValue = value.replace(regex, () => {
+      count += 1;
+      return replacement;
+    });
     if (count === 0) {
       showToast('No matches to replace.');
       return;
     }
-    textareaEl.value = parts.join(replacement);
+    textareaEl.value = nextValue;
     notifyProgrammaticChange(textareaEl);
     computeMatches();
     showToast(`Replaced ${count} occurrence${count === 1 ? '' : 's'}.`);
@@ -265,6 +271,14 @@ export function initSearch({ overlayEl, getTarget, findInputEl,
       e.preventDefault();
       if (e.shiftKey) findPrev(); else findNext();
     }
+  });
+
+  caseBtn?.addEventListener('click', () => {
+    caseSensitive = !caseSensitive;
+    caseBtn.setAttribute('aria-pressed', String(caseSensitive));
+    activeIndex = -1;
+    computeMatches();
+    if (getTarget().isViewMode && matches.length > 0) goToMatch(0);
   });
 
   prevBtn.addEventListener('click', findPrev);
