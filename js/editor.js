@@ -7,6 +7,13 @@ const DEBOUNCE_MS = 200;
 export function initEditor(textareaEl, { onChange, onDirtyChange }) {
   let originalContent = '';
   let debounceTimer = null;
+  // A textarea normalizes CRLF to LF, so remember the file's line endings and
+  // restore them on read; otherwise saving would rewrite every line.
+  let usesCrlf = false;
+
+  const getValue = () => (usesCrlf
+    ? textareaEl.value.replace(/\n/g, '\r\n')
+    : textareaEl.value);
 
   textareaEl.addEventListener('input', () => {
     const isDirty = textareaEl.value !== originalContent;
@@ -18,7 +25,8 @@ export function initEditor(textareaEl, { onChange, onDirtyChange }) {
   return {
     loadContent(text) {
       textareaEl.value = text;
-      originalContent = text;
+      originalContent = textareaEl.value;
+      usesCrlf = /\r\n/.test(text) && !/(^|[^\r])\n/.test(text);
       onDirtyChange(false);
       clearTimeout(debounceTimer);
       onChange(text);
@@ -28,15 +36,14 @@ export function initEditor(textareaEl, { onChange, onDirtyChange }) {
       debounceTimer = null;
       textareaEl.value = '';
       originalContent = '';
+      usesCrlf = false;
       onDirtyChange(false);
     },
     markSaved() {
       originalContent = textareaEl.value;
       onDirtyChange(false);
     },
-    getValue() {
-      return textareaEl.value;
-    },
+    getValue,
   };
 }
 

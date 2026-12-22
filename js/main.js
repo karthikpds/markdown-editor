@@ -6,6 +6,7 @@ import {
   fileExistsInDir, createFileInDir, dirExistsInDir, createDirInDir,
 } from './fileSystem.js';
 import { renderMarkdownWithHeadings, extractHeadings } from './markdown.js';
+import { isPlainTextName, isSupportedName } from './fileTypes.js';
 import { initEditor } from './editor.js';
 import { buildToolbar } from './toolbar.js';
 import { initSearch } from './search.js';
@@ -137,7 +138,7 @@ function updateHeaderButtons() {
   }
   btnToggleMode.disabled = !hasFile;
   btnToggleMode.textContent = pane.mode === 'edit' ? 'View' : 'Edit';
-  btnToggleSplit.disabled = !(hasFile && pane.mode === 'edit');
+  btnToggleSplit.disabled = !(hasFile && pane.mode === 'edit' && !isPlainTextName(pane.fileName));
   btnToggleSplit.setAttribute('aria-pressed', String(pane.previewSplit));
 
   const titlePane = hasFile ? pane : (state.rightOpen && panes.right.fileHandle ? panes.right : null);
@@ -154,7 +155,8 @@ function updatePaneUi(pane) {
     pane.modeBadgeEl.classList.add('hidden');
   } else {
     pane.rootEl.classList.add(pane.previewSplit ? 'mode-edit-split' : 'mode-edit-solo');
-    pane.toolbarEl.classList.remove('hidden');
+    // Markdown formatting would corrupt a CSV or log file.
+    pane.toolbarEl.classList.toggle('hidden', isPlainTextName(pane.fileName));
     pane.modeBadgeEl.classList.remove('hidden');
   }
 
@@ -211,10 +213,19 @@ function syncTreeHighlights() {
 
 function renderPanePreview(pane, text) {
   const gen = ++pane.renderGen;
-  const { html, headings } = renderMarkdownWithHeadings(text);
-  pane.headings = headings;
   pane.previewStale = false;
-  pane.previewContentEl.innerHTML = html;
+  if (isPlainTextName(pane.fileName)) {
+    // A single text node: no parsing or sanitizing, so large logs stay cheap.
+    const pre = document.createElement('pre');
+    pre.className = 'plain-text';
+    pre.textContent = text;
+    pane.headings = [];
+    pane.previewContentEl.replaceChildren(pre);
+  } else {
+    const { html, headings } = renderMarkdownWithHeadings(text);
+    pane.headings = headings;
+    pane.previewContentEl.innerHTML = html;
+  }
   if (pane.id === state.activePaneId) {
     renderActiveToc();
     searchApi?.refresh();
@@ -233,7 +244,7 @@ function onPaneContentChange(pane, text) {
   // DOMPurify sanitization, and Mermaid until preview is actually shown.
   if (pane.mode === 'edit' && !pane.previewSplit) {
     pane.previewStale = true;
-    pane.headings = extractHeadings(text);
+    pane.headings = isPlainTextName(pane.fileName) ? [] : extractHeadings(text);
     if (pane.id === state.activePaneId) {
       renderActiveToc();
       searchApi?.refresh();
@@ -286,7 +297,7 @@ function clearPane(pane) {
   pane.previewContentEl.innerHTML = '';
   const hint = document.createElement('p');
   hint.className = 'empty-hint';
-  hint.textContent = 'Open a markdown file to see it rendered here.';
+  hint.textContent = 'Open a markdown or text file to see it here.';
   pane.previewContentEl.appendChild(hint);
   updatePaneUi(pane);
 }
@@ -376,7 +387,9 @@ async function handleExplorerFileClick(handle, { path, isFromTree }) {
   }
   if (!(await confirmDiscardIfDirty('left'))) return;
   try {
-    const { text } = await readFile(handle);
+    const result = await readFile(handle);
+    if (!result) return;
+    const { text } = result;
     openFileInPane('left', handle, text, { path, isFromTree });
   } catch (err) {
     showToast(`Could not read file: ${err.message}`, true);
@@ -395,19 +408,21 @@ async function handleExplorerOpenSplit(handle, { path, isFromTree }) {
   }
   if (!(await confirmDiscardIfDirty('right'))) return;
   try {
-    const { text } = await readFile(handle);
+    const result = await readFile(handle);
+    if (!result) return;
+    const { text } = result;
     openFileInPane('right', handle, text, { path, isFromTree });
   } catch (err) {
     showToast(`Could not read file: ${err.message}`, true);
   }
 }
 
-function defaultDateFileName() {
+function defaultDateFileName(ext) {
   const now = new Date();
   const yyyy = now.getFullYear();
   const mm = String(now.getMonth() + 1).padStart(2, '0');
   const dd = String(now.getDate()).padStart(2, '0');
-  return `${yyyy}${mm}${dd}.md`;
+  return `${yyyy}${mm}${dd}${ext}`;
 }
 
 function validateEntryName(rawName) {
@@ -422,10 +437,11 @@ function validateEntryName(rawName) {
   return { ok: true, name: trimmed };
 }
 
-function normalizeMdFileName(rawName) {
+// Names without a supported extension get `defaultExt`.
+function normalizeFileName(rawName, defaultExt) {
   const validated = validateEntryName(rawName);
   if (!validated.ok) return validated;
-  const name = /\.(md|markdown)$/i.test(validated.name) ? validated.name : `${validated.name}.md`;
+  const name = isSupportedName(validated.name) ? validated.name : `${validated.name}${defaultExt}`;
   return { ok: true, name };
 }
 
@@ -441,10 +457,10 @@ function joinPath(parentPath, name) {
 // Prompts for a filename (defaulting to today's date), checks for a
 // same-name collision with a confirm(), then writes `contents` into
 // `dirHandle`. Returns { handle, name } on success, null if cancelled.
-async function createFileWithPrompt(dirHandle, promptText, contents, parentPath) {
-  const rawName = window.prompt(promptText, defaultDateFileName());
+async function createFileWithPrompt(dirHandle, promptText, contents, parentPath, ext = '.md') {
+  const rawName = window.prompt(promptText, defaultDateFileName(ext));
   if (rawName === null) return null;
-  const parsed = normalizeMdFileName(rawName);
+  const parsed = normalizeFileName(rawName, ext);
   if (!parsed.ok) {
     if (!parsed.silent) showToast(parsed.error, true);
     return null;
@@ -482,13 +498,16 @@ async function createFileWithPrompt(dirHandle, promptText, contents, parentPath)
 async function handleCopyFile(sourceHandle, parentDirHandle, sourcePath) {
   if (!(await confirmDiscardIfDirty('left'))) return null;
   try {
-    const { text } = await readFile(sourceHandle);
+    const source = await readFile(sourceHandle);
+    if (!source) return null;
+    const { text } = source;
     const parentPath = parentPathOf(sourcePath);
     const created = await createFileWithPrompt(
       parentDirHandle,
       `Copy "${sourceHandle.name}" as:`,
       text,
       parentPath,
+      isPlainTextName(sourceHandle.name) ? sourceHandle.name.slice(sourceHandle.name.lastIndexOf('.')) : '.md',
     );
     if (!created) return null;
     const path = joinPath(parentPath, created.name);

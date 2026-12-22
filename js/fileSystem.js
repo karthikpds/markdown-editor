@@ -4,6 +4,7 @@
 // saving a virtual file downloads a copy since write-back is impossible.
 
 import { isVirtualFileHandle, isVirtualDirHandle, downloadFile } from './fallbackFs.js';
+import { PICKER_ACCEPT, isSupportedName, confirmLargeFile } from './fileTypes.js';
 
 const DB_NAME = 'markdown-editor-db';
 const DB_VERSION = 2;
@@ -23,13 +24,14 @@ export async function pickAndOpenFile() {
   try {
     const [handle] = await window.showOpenFilePicker({
       types: [{
-        description: 'Markdown files',
-        accept: { 'text/markdown': ['.md', '.markdown'] },
+        description: 'Markdown and text files',
+        accept: PICKER_ACCEPT,
       }],
       excludeAcceptAllOption: false,
       multiple: false,
     });
     const file = await handle.getFile();
+    if (!confirmLargeFile(file)) return null;
     const text = await file.text();
     return { handle, file, text };
   } catch (err) {
@@ -40,13 +42,11 @@ export async function pickAndOpenFile() {
 
 // Reads a file's current contents from an already-open handle (used when a
 // tree click opens a file we haven't read yet). Accepts virtual file handles
-// from compatibility mode, which wrap a plain File object.
+// from compatibility mode, which wrap a plain File object. Returns null if the
+// user declines to open a very large file.
 export async function readFile(handle) {
-  if (isVirtualFileHandle(handle)) {
-    const text = await handle.file.text();
-    return { file: handle.file, text };
-  }
-  const file = await handle.getFile();
+  const file = isVirtualFileHandle(handle) ? handle.file : await handle.getFile();
+  if (!confirmLargeFile(file)) return null;
   const text = await file.text();
   return { file, text };
 }
@@ -144,7 +144,7 @@ const SKIP_NAMES = new Set(['node_modules', '.git']);
 
 // Reads exactly one level of a directory (no recursion, to stay fast on huge
 // folders). Folders are always included for navigation; files are filtered to
-// markdown extensions. Sorted folders-first, then alphabetically. Accepts
+// supported extensions. Sorted folders-first, then alphabetically. Accepts
 // virtual directory handles from compatibility mode.
 export async function listDirectoryShallow(dirHandle) {
   if (isVirtualDirHandle(dirHandle)) {
@@ -156,7 +156,7 @@ export async function listDirectoryShallow(dirHandle) {
     if (name.startsWith('.') || SKIP_NAMES.has(name)) continue;
     if (handle.kind === 'directory') {
       folders.push({ type: 'folder', name, handle });
-    } else if (/\.(md|markdown)$/i.test(name)) {
+    } else if (isSupportedName(name)) {
       files.push({ type: 'file', name, handle });
     }
   }
@@ -167,7 +167,7 @@ export async function listDirectoryShallow(dirHandle) {
 }
 
 // Lists one level of a virtual directory (compatibility mode). Children were
-// already filtered to markdown files when the tree was built.
+// already filtered to supported files when the tree was built.
 function listVirtualDirectory(node) {
   const folders = [];
   const files = [];

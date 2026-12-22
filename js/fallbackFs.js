@@ -6,11 +6,15 @@
 //    copy of the edited text instead of overwriting the original.
 //  - "Open Folder" uses <input type="file" webkitdirectory> (supported by
 //    Firefox and Safari) to build an in-memory tree of the folder's markdown
-//    files. Files open read-only from disk; saving downloads a copy.
+//    and text files. Files open read-only from disk; saving downloads a copy.
 //
 // Virtual handles mirror the shape fileSystem.js works with (a `name`
 // property plus a marker), so main.js and fileTree.js operate on either
 // backend without further branching.
+
+import {
+  PICKER_ACCEPT, isPlainTextName, isSupportedName, confirmLargeFile,
+} from './fileTypes.js';
 
 export const VIRTUAL_FILE = 'virtual-file';
 export const VIRTUAL_DIR = 'virtual-dir';
@@ -33,7 +37,7 @@ export function isVirtualDirHandle(handle) {
 function makeFileInput(directory) {
   const input = document.createElement('input');
   input.type = 'file';
-  input.accept = '.md,.markdown,.txt,text/markdown,text/plain';
+  input.accept = Object.entries(PICKER_ACCEPT).flat(2).join(',');
   if (directory) input.setAttribute('webkitdirectory', '');
   input.style.display = 'none';
   return input;
@@ -96,7 +100,7 @@ export function buildVirtualTree(fileList) {
     parts.shift(); // drop the root folder name
     if (parts.length === 0) continue;
     const fileName = parts.pop();
-    if (!/\.(md|markdown)$/i.test(fileName)) continue;
+    if (!isSupportedName(fileName)) continue;
     let node = root;
     for (const part of parts) {
       if (!node.children.has(part)) {
@@ -124,6 +128,7 @@ export async function pickFallbackFile() {
   const files = await pickFiles(false);
   if (!files || files.length === 0) return null;
   const file = files[0];
+  if (!confirmLargeFile(file)) return null;
   const handle = { __virtual: VIRTUAL_FILE, kind: 'file', name: file.name, file };
   const text = await file.text();
   return { handle, text };
@@ -138,7 +143,9 @@ export async function pickFallbackDirectory() {
 
 // "Save" in compatibility mode: download a copy of the contents.
 export function downloadFile(name, contents) {
-  const blob = new Blob([contents], { type: 'text/markdown' });
+  const blob = new Blob([contents], {
+    type: isPlainTextName(name) ? 'text/plain' : 'text/markdown',
+  });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

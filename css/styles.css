@@ -526,6 +526,16 @@ button[aria-pressed="true"]:hover:not(:disabled) { background: var(--accent-colo
   overflow-x: auto;
 }
 .preview-content pre code { background: none; padding: 0; }
+.preview-content pre.plain-text {
+  margin: 0;
+  padding: 0;
+  background: none;
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .preview-content pre.mermaid {
   background: transparent;
   text-align: center;

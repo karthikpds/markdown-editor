@@ -13,6 +13,7 @@ Other browsers (Firefox, Safari) run in **compatibility mode**: you can still op
 ## Features
 
 - Open a local markdown file or an entire folder (shown as a collapsible file tree in the left sidebar).
+- Also opens `.csv`, `.txt` and `.log` files. They are shown as plain text (never parsed as markdown), so the formatting toolbar, Outline and Live Preview don't apply. Files over 10 MB ask for confirmation first.
 - Files open in view-only (rendered) mode; click **Edit** (top right) to switch to editing.
 - **Save** writes straight back to the original file. The first save of a file asks you to confirm the overwrite; later saves in the same session don't re-prompt.
 - Dark mode, following your OS preference by default, overridable via the toggle (remembered across visits).

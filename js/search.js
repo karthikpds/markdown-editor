@@ -6,6 +6,9 @@
 import { notifyProgrammaticChange } from './editor.js';
 
 const BLOCK_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, td, th, pre, blockquote, div';
+// Highlight painting slows sharply beyond several thousand ranges (a one-letter
+// query in a big log), so only this many matches around the active one are painted.
+const MAX_PAINTED = 2000;
 const supportsHighlights = typeof CSS !== 'undefined' && 'highlights' in CSS
   && typeof Highlight !== 'undefined';
 
@@ -17,9 +20,8 @@ export function initSearch({ overlayEl, getTarget, findInputEl,
   let lastPreviewEl = null;
   let caseSensitive = false;
   // View mode only: the preview's text nodes with their offsets into the
-  // concatenated text that matches index into, and one Range per match.
+  // concatenated text that matches index into.
   let segments = [];
-  let ranges = [];
 
   // Concatenates the preview's text so matches can span inline elements
   // (e.g. "foo **bar**"); a newline between blocks stops them spanning those.
@@ -70,18 +72,20 @@ export function initSearch({ overlayEl, getTarget, findInputEl,
   function paintHighlights() {
     if (!supportsHighlights) return;
     const { isViewMode, hasFile } = getTarget();
-    if (!hasFile || !isViewMode || !isOpen() || ranges.length === 0) {
+    if (!hasFile || !isViewMode || !isOpen() || matches.length === 0) {
       clearHighlights();
       return;
     }
     const all = new Highlight();
-    ranges.forEach((range) => all.add(range));
+    const from = Math.max(0, activeIndex - MAX_PAINTED / 2);
+    matches.slice(from, from + MAX_PAINTED).forEach((m) => all.add(toRange(m.start, m.end)));
     CSS.highlights.set('search-match', all);
     if (activeIndex === -1) {
       CSS.highlights.delete('search-active');
       return;
     }
-    const active = new Highlight(ranges[activeIndex]);
+    const { start, end } = matches[activeIndex];
+    const active = new Highlight(toRange(start, end));
     active.priority = 1;
     CSS.highlights.set('search-active', active);
   }
@@ -100,7 +104,6 @@ export function initSearch({ overlayEl, getTarget, findInputEl,
     }
     const query = findInputEl.value;
     matches = [];
-    ranges = [];
     if (hasFile && query) {
       const text = isViewMode ? collectPreviewText(previewEl) : textareaEl.value;
       const regex = buildRegex(query);
@@ -108,7 +111,6 @@ export function initSearch({ overlayEl, getTarget, findInputEl,
         matches.push({ start: match.index, end: match.index + match[0].length });
       }
     }
-    if (hasFile && isViewMode) ranges = matches.map((m) => toRange(m.start, m.end));
     if (activeIndex >= matches.length) activeIndex = matches.length - 1;
     updateLabel();
     paintHighlights();
@@ -139,10 +141,10 @@ export function initSearch({ overlayEl, getTarget, findInputEl,
     if (matches.length === 0) return;
     const { isViewMode, textareaEl, previewPaneEl } = getTarget();
     activeIndex = ((index % matches.length) + matches.length) % matches.length;
+    const { start, end } = matches[activeIndex];
     if (isViewMode) {
-      revealRange(ranges[activeIndex], previewPaneEl);
+      revealRange(toRange(start, end), previewPaneEl);
     } else {
-      const { start, end } = matches[activeIndex];
       textareaEl.focus();
       textareaEl.setSelectionRange(start, end);
     }
